@@ -121,57 +121,22 @@ func (e *Exporter) scrapeSocket() (m metrics, ok bool) {
 			return false
 		}
 		defer conn.Close()
-		// Following the recommendations:
-		// 	Clamd requires clients to read all the replies it sent, before sending more commands to prevent send()
-		// 	deadlocks. The recommended way to implement a client that uses IDSESSION is with non-blocking sockets,
-		// 	and a select()/poll() loop: whenever send would block, sleep in select/poll until either you can write
-		// 	more data, or read more replies.
-		var mu sync.Mutex
-		send := func(cmd string) bool {
-			mu.Lock()
-			defer mu.Unlock()
-			conn.SetWriteDeadline(time.Now().Add(e.timeout))
-			if _, err := conn.Write([]byte("z" + cmd + "\000")); err != nil {
-				e.logger.Error("Failed to send command", "cmd", cmd, "err", err, "retries", retries)
-				return false
-			}
-			return true
+		// All commands go out in one write before anything is read: together they are a few
+		// dozen bytes, so the write cannot block on clamd's replies.
+		conn.SetDeadline(time.Now().Add(e.timeout))
+		if _, err := conn.Write([]byte("zIDSESSION\000zPING\000zVERSION\000zSTATS\000zEND\000")); err != nil {
+			e.logger.Error("Failed to send commands", "err", err, "retries", retries)
+			return false
+		}
+		// clamd closes the connection after END, once all replies are sent.
+		b, err := io.ReadAll(conn)
+		if err != nil {
+			e.logger.Error("Failed to read response", "err", err, "retries", retries)
+			return false
 		}
 		resp = make([][]byte, 3)
-		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				conn.SetReadDeadline(time.Now().Add(e.timeout))
-				if _, err = conn.Read(nil); err != nil {
-					e.logger.Error("Failed to read response", "err", err, "retries", retries)
-					break
-				}
-				mu.Lock()
-				var b []byte
-				b, err = io.ReadAll(conn)
-				mu.Unlock()
-				if err != nil {
-					e.logger.Error("Failed to read response", "err", err, "retries", retries)
-					break
-				}
-				if err = parseResponse(b, resp); err != nil {
-					e.logger.Error("Failed to parse response", "err", err, "retries", retries)
-					break
-				}
-				if len(b) == 0 {
-					break
-				}
-			}
-		}()
-		send("IDSESSION")
-		send("PING")
-		send("VERSION")
-		send("STATS")
-		send("END")
-		wg.Wait()
-		if err != nil {
+		if err = parseResponse(b, resp); err != nil {
+			e.logger.Error("Failed to parse response", "err", err, "retries", retries)
 			return false
 		}
 		return true
