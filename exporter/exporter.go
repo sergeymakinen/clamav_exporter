@@ -2,6 +2,7 @@
 package exporter
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -18,7 +19,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-const namespace = "clamav"
+const (
+	namespace         = "clamav"
+	commandTerminator = '\000'
+)
 
 var (
 	reVersion    = regexp.MustCompile(`ClamAV (.+)/(\d+)/(.+)`)
@@ -120,60 +124,54 @@ func (e *Exporter) scrapeSocket() (m metrics, ok bool) {
 			e.logger.Error("Failed to connect to clamd", "err", err, "retries", retries)
 			return false
 		}
+
 		defer conn.Close()
-		// Following the recommendations:
-		// 	Clamd requires clients to read all the replies it sent, before sending more commands to prevent send()
-		// 	deadlocks. The recommended way to implement a client that uses IDSESSION is with non-blocking sockets,
-		// 	and a select()/poll() loop: whenever send would block, sleep in select/poll until either you can write
-		// 	more data, or read more replies.
-		var mu sync.Mutex
+		_ = conn.SetDeadline(time.Now().Add(e.timeout))
 		send := func(cmd string) bool {
-			mu.Lock()
-			defer mu.Unlock()
-			conn.SetWriteDeadline(time.Now().Add(e.timeout))
-			if _, err := conn.Write([]byte("z" + cmd + "\000")); err != nil {
+			if _, err := conn.Write([]byte("z" + cmd + string(commandTerminator))); err != nil {
 				e.logger.Error("Failed to send command", "cmd", cmd, "err", err, "retries", retries)
 				return false
 			}
+
 			return true
 		}
-		resp = make([][]byte, 3)
-		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				conn.SetReadDeadline(time.Now().Add(e.timeout))
-				if _, err = conn.Read(nil); err != nil {
-					e.logger.Error("Failed to read response", "err", err, "retries", retries)
-					break
-				}
-				mu.Lock()
-				var b []byte
-				b, err = io.ReadAll(conn)
-				mu.Unlock()
-				if err != nil {
-					e.logger.Error("Failed to read response", "err", err, "retries", retries)
-					break
-				}
-				if err = parseResponse(b, resp); err != nil {
-					e.logger.Error("Failed to parse response", "err", err, "retries", retries)
-					break
-				}
-				if len(b) == 0 {
-					break
-				}
-			}
-		}()
-		send("IDSESSION")
-		send("PING")
-		send("VERSION")
-		send("STATS")
-		send("END")
-		wg.Wait()
-		if err != nil {
+		if !send("IDSESSION") {
 			return false
 		}
+
+		r := bufio.NewReader(conn)
+		resp = make([][]byte, 3)
+		// Following the recommendations:
+		// 	Clamd requires clients to read all the replies it sent, before sending more commands to prevent send()
+		// 	deadlocks.
+		for i, cmd := range []string{"PING", "VERSION", "STATS"} {
+			if !send(cmd) {
+				return false
+			}
+
+			b, err := r.ReadBytes(commandTerminator)
+			if err != nil {
+				e.logger.Error("Failed to read response", "cmd", cmd, "err", err, "retries", retries)
+				return false
+			}
+
+			if resp[i], err = parseReply(b, i+1); err != nil {
+				e.logger.Error("Failed to parse response", "cmd", cmd, "err", err, "retries", retries)
+				return false
+			}
+		}
+		if !send("END") {
+			return false
+		}
+
+		if b, err := io.ReadAll(r); err != nil {
+			e.logger.Error("Failed to read response", "cmd", "END", "err", err, "retries", retries)
+			return false
+		} else if len(b) > 0 {
+			e.logger.Error("Unexpected response", "cmd", "END", "resp", b, "retries", retries)
+			return false
+		}
+
 		return true
 	}
 	for retries := e.retries; retries >= 0; retries-- {
@@ -200,7 +198,7 @@ func (e *Exporter) scrapeClamd(resp [][]byte) (m metrics, ok bool) {
 	}
 	for _, poolMatches := range rePool.FindAllStringSubmatch(string(resp[2]), -1) {
 		var pool pool
-		for _, s := range strings.Split(poolMatches[1], " ") {
+		for s := range strings.SplitSeq(poolMatches[1], " ") {
 			if _, ok := states[s]; ok {
 				pool.State = s
 			} else if s == "PRIMARY" {
@@ -323,30 +321,22 @@ func (e *Exporter) collect(m metrics, ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(e.up, prometheus.GaugeValue, 1)
 }
 
-func parseResponse(data []byte, resp [][]byte) error {
-	for {
-		if len(data) == 0 {
-			return nil
-		}
-		i := bytes.Index(data, []byte(": "))
-		if i == -1 {
-			return errors.New("failed to find response ID")
-		}
-		n, err := strconv.ParseInt(string(data[:i]), 10, 64)
-		if err != nil {
-			return errors.New("invalid response ID: " + err.Error())
-		}
-		if n < 1 || n-1 >= int64(len(resp)) {
-			return errors.New("response ID out of range")
-		}
-		data = data[i+2:]
-		i = bytes.IndexByte(data, '\000')
-		if i == -1 {
-			return errors.New("missing trailing NULL")
-		}
-		resp[n-1] = data[:i]
-		data = data[i+1:]
+func parseReply(b []byte, id int) ([]byte, error) {
+	prefix, reply, ok := bytes.Cut(bytes.TrimSuffix(b, []byte{commandTerminator}), []byte(": "))
+	if !ok {
+		return nil, errors.New("failed to find response ID")
 	}
+
+	n, err := strconv.Atoi(string(prefix))
+	if err != nil {
+		return nil, fmt.Errorf("invalid response ID: %w", err)
+	}
+
+	if n != id {
+		return nil, fmt.Errorf("response ID %d; want %d", n, id)
+	}
+
+	return reply, nil
 }
 
 // New returns an initialized exporter.

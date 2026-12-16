@@ -33,9 +33,9 @@ func TestExporter_Collect(t *testing.T) {
 					State:   "EXIT",
 					Primary: true,
 					Threads: threads{
-						Live:        newInt64(124),
-						Max:         newInt64(125),
-						IdleTimeout: newInt64(126),
+						Live:        new(int64(124)),
+						Max:         new(int64(125)),
+						IdleTimeout: new(int64(126)),
 					},
 					Queue: queue{
 						Length:  127,
@@ -46,10 +46,10 @@ func TestExporter_Collect(t *testing.T) {
 				},
 			},
 			Memory: memory{
-				Heap:       newUint64(128),
-				Mmap:       newUint64(0),
-				PoolsUsed:  newUint64(129 * 1024),
-				PoolsTotal: newUint64(130 * 1024 * 1024),
+				Heap:       new(uint64(128)),
+				Mmap:       new(uint64(0)),
+				PoolsUsed:  new(uint64(129 * 1024)),
+				PoolsTotal: new(uint64(130 * 1024 * 1024)),
 			},
 		}, true
 	}
@@ -61,6 +61,3 @@ func TestExporter_Collect(t *testing.T) {
 		t.Errorf("testutil.CollectAndCompare() = %v; want nil", err)
 	}
 }
-
-func newInt64(n int64) *int64    { return &n }
-func newUint64(n uint64) *uint64 { return &n }
