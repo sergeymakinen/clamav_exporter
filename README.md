@@ -1,11 +1,10 @@
 # ClamAV Exporter
 
 [![Test](https://github.com/sergeymakinen/clamav_exporter/actions/workflows/test.yml/badge.svg)](https://github.com/sergeymakinen/clamav_exporter/actions/workflows/test.yml)
-[![Go Report Card](https://goreportcard.com/badge/github.com/sergeymakinen/clamav_exporter/v2)](https://goreportcard.com/report/github.com/sergeymakinen/clamav_exporter/v2)
 [![codecov](https://codecov.io/gh/sergeymakinen/clamav_exporter/branch/main/graph/badge.svg)](https://codecov.io/gh/sergeymakinen/clamav_exporter)
 [![Docker Pulls](https://img.shields.io/docker/pulls/sergeymakinen/clamav_exporter)](https://hub.docker.com/r/sergeymakinen/clamav_exporter)
 
-Export ClamAV daemon stats via a TCP socket to Prometheus.
+Export ClamAV daemon stats via a TCP or Unix socket to Prometheus.
 
 To run it:
 
@@ -67,14 +66,15 @@ docker run -d -p 9906:9906 sergeymakinen/clamav_exporter \
 ./clamav_exporter --help
 ```
 
-* __`clamav.address`:__ ClamAV daemon socket address. Example: `tcp://127.0.0.1:3310`.
+* __`clamav.address`:__ ClamAV daemon socket address. Use `tcp://host:port` or
+  `unix:///path/to/clamd.sock`. `tcp://127.0.0.1:3310` by default.
 * __`clamav.timeout`:__ ClamAV daemon socket timeout.
 * __`clamav.retries`:__ ClamAV daemon socket connect retries. `0` by default.
 * __`web.listen-address`:__ Address to listen on for web interface and telemetry.
 * __`web.telemetry-path`:__ Path under which to expose metrics.
 * __`log.level`:__ Logging level. `info` by default.
-* __`log.format`:__ Set the log target and format. Example: `logger:syslog?appname=bob&local=7`
-  or `logger:stdout?json=true`.
+* __`log.format`:__ Logging format. `logfmt` or `json`. `logfmt` by default.
+  Logs are written to stderr.
 
 ### TLS and basic authentication
 
